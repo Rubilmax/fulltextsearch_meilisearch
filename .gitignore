@@ -2,4 +2,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 \.idea/
 /build/
-/vendor/
+# Keep production dependencies visible so SDK additions are committed.
+/vendor/bin/
+/vendor/nextcloud/
+/vendor/psr/clock/
+/vendor/psr/container/
+/vendor/psr/event-dispatcher/
+/vendor/psr/log/
+/vendor/symfony/polyfill-intl-normalizer/
+/vendor/symfony/polyfill-php84/
+/vendor/symfony/polyfill-php85/
+/vendor/symfony/polyfill-php86/
