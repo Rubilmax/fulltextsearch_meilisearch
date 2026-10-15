@@ -145,7 +145,7 @@ class SearchService {
 		$doc = new IndexDocument($providerId, $documentId);
 		$doc->setAccess($access);
 		$doc->setMetaTags((array)($result['metatags'] ?? []));
-		$doc->setSubTags((array)($result['subtags'] ?? []));
+		$doc->setSubTags((array)($result['subtagsRaw'] ?? []));
 		$doc->setTags((array)($result['tags'] ?? []));
 		$doc->setHash((string)($result['hash'] ?? ''));
 		$doc->setModifiedTime((int)($result['lastModified'] ?? 0));

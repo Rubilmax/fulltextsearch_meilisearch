@@ -14,6 +14,7 @@ use Meilisearch\Exceptions\ApiException;
 use OCA\FullTextSearch_Meilisearch\Exceptions\AccessIsEmptyException;
 use OCA\FullTextSearch_Meilisearch\Exceptions\ClientException;
 use OCA\FullTextSearch_Meilisearch\Exceptions\ConfigurationException;
+use OCA\FullTextSearch_Meilisearch\Exceptions\TaskFailedException;
 use OCA\FullTextSearch_Meilisearch\Tools\Traits\TArrayTools;
 use OCP\FullTextSearch\Model\IIndex;
 use OCP\FullTextSearch\Model\IIndexDocument;
@@ -81,8 +82,11 @@ class IndexService {
 			$index = $client->index($this->indexMappingService->getIndexName());
 			$task = $index->deleteDocuments(['filter' => "provider = '" . $this->escapeFilterValue($providerId) . "'"]);
 			$this->waitForTaskCompletion($client, $task);
-		} catch (ApiException $e) {
+		} catch (ApiException|TaskFailedException $e) {
 			$this->logger->error('reset index', ['exception' => $e]);
+			if ($e->errorCode !== 'index_not_found') {
+				throw $e;
+			}
 		}
 	}
 
@@ -96,8 +100,11 @@ class IndexService {
 		try {
 			$task = $client->deleteIndex($this->indexMappingService->getIndexName());
 			$this->waitForTaskCompletion($client, $task);
-		} catch (ApiException $e) {
+		} catch (ApiException|TaskFailedException $e) {
 			$this->logger->warning($e->getMessage(), ['exception' => $e]);
+			if ($e->errorCode !== 'index_not_found') {
+				throw $e;
+			}
 		}
 	}
 
@@ -198,9 +205,10 @@ class IndexService {
 		if (($completed['status'] ?? null) !== 'succeeded') {
 			$error = $completed['error'] ?? null;
 			$message = is_array($error) ? (string)($error['message'] ?? '') : '';
-			throw new ClientException(
+			throw new TaskFailedException(
 				'Meilisearch task ' . $taskUid . ' did not succeed'
-				. (($message === '') ? '' : ': ' . $message)
+				. (($message === '') ? '' : ': ' . $message),
+				is_array($error) ? (string)($error['code'] ?? '') : '',
 			);
 		}
 

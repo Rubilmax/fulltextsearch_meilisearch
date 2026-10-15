@@ -14,6 +14,7 @@ use Meilisearch\Exceptions\ApiException;
 use OCA\FullTextSearch_Meilisearch\Exceptions\AccessIsEmptyException;
 use OCA\FullTextSearch_Meilisearch\Exceptions\ClientException;
 use OCA\FullTextSearch_Meilisearch\Exceptions\ConfigurationException;
+use OCA\FullTextSearch_Meilisearch\Exceptions\TaskFailedException;
 use OCP\FullTextSearch\Model\IIndexDocument;
 
 
@@ -250,10 +251,17 @@ class IndexMappingService {
 		$index = $client->index($name);
 		$docIds = self::getDocumentIdCandidates($providerId, $documentId);
 
-		foreach ($docIds as $docId) {
+		foreach ($docIds as $candidatePos => $docId) {
+			if ($candidatePos > 0 && preg_match('/^[A-Za-z0-9_-]+$/', $docId) !== 1) {
+				continue;
+			}
+
 			try {
 				$this->waitForTaskCompletion($client, $index->deleteDocument($docId));
-			} catch (ApiException) {
+			} catch (ApiException|TaskFailedException $e) {
+				if (!in_array($e->errorCode, ['document_not_found', 'index_not_found'], true)) {
+					throw $e;
+				}
 			}
 		}
 	}
@@ -298,9 +306,10 @@ class IndexMappingService {
 		if (($completed['status'] ?? null) !== 'succeeded') {
 			$error = $completed['error'] ?? null;
 			$message = is_array($error) ? (string)($error['message'] ?? '') : '';
-			throw new ClientException(
+			throw new TaskFailedException(
 				'Meilisearch task ' . $taskUid . ' did not succeed'
-				. (($message === '') ? '' : ': ' . $message)
+				. (($message === '') ? '' : ': ' . $message),
+				is_array($error) ? (string)($error['code'] ?? '') : '',
 			);
 		}
 
@@ -325,6 +334,7 @@ class IndexMappingService {
 			'links' => $access->getLinks(),
 			'metatags' => $document->getMetaTags(),
 			'subtags' => $document->getSubTags(true),
+			'subtagsRaw' => $document->getSubTags(false),
 			'tags' => $document->getTags(),
 			'hash' => $document->getHash(),
 			'provider' => $document->getProviderId(),
@@ -340,10 +350,10 @@ class IndexMappingService {
 			if ($decoded === false) {
 				$decoded = base64_decode(strtr($content, '-_', '+/'), true);
 			}
-			if ($decoded !== false && mb_check_encoding($decoded, 'UTF-8')) {
-				$content = $decoded;
-			} elseif ($decoded !== false && str_starts_with($decoded, '%PDF')) {
+			if ($decoded !== false && str_starts_with($decoded, '%PDF')) {
 				$content = $this->extractTextFromPdf($decoded);
+			} elseif ($decoded !== false && mb_check_encoding($decoded, 'UTF-8')) {
+				$content = $decoded;
 			} else {
 				$content = '';
 			}
