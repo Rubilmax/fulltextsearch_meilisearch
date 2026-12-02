@@ -3,6 +3,15 @@ SPDX-FileCopyrightText: 2026 Nextcloud contributors
 SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
+# Upstream review — 2026-12-02
+
+Reviewed `nextcloud/fulltextsearch_elasticsearch` master through `82740c0`
+and stable35 through `f7ae670`. Updated the locked Guzzle 7 stack and repackaged
+the production vendor tree. The Meilisearch client and index schema are unchanged.
+The removed Elasticsearch `combined` mapping and ingest pipeline updates have
+no equivalent to carry over. The Vue, Sass, translations, and PHP-Scoper
+changes concern code this fork does not ship.
+
 # Upstream review — 2026-11-15
 
 Reviewed `nextcloud/fulltextsearch_elasticsearch` through `169bb17bb43eee466e8e75ad31dca0a3a6d3a7ac`.
