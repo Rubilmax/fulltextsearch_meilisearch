@@ -12,7 +12,9 @@ namespace OCA\FullTextSearch_Meilisearch\Platform;
 use Exception;
 use GuzzleHttp\Client as GuzzleClient;
 use Meilisearch\Client;
+use Meilisearch\Exceptions\ApiException;
 use Meilisearch\Exceptions\CommunicationException;
+use Meilisearch\Exceptions\TimeOutException;
 use OCA\FullTextSearch\Exceptions\PlatformTemporaryException;
 use OCA\FullTextSearch_Meilisearch\ConfigLexicon;
 use OCA\FullTextSearch_Meilisearch\Exceptions\ClientException;
@@ -151,7 +153,7 @@ class MeilisearchPlatform implements IFullTextSearchPlatform {
 			);
 
 			return $index;
-		} catch (CommunicationException $e) {
+		} catch (ApiException|CommunicationException|TimeOutException|ClientException $e) {
 			$this->throwPlatformTemporaryException($e);
 		} catch (Exception $e) {
 			$indexingException = $e;
@@ -172,7 +174,7 @@ class MeilisearchPlatform implements IFullTextSearchPlatform {
 			);
 
 			return $index;
-		} catch (CommunicationException $e) {
+		} catch (ApiException|CommunicationException|TimeOutException|ClientException $e) {
 			$this->throwPlatformTemporaryException($e);
 		} catch (Exception $e) {
 			$this->updateNewIndexResult(
@@ -204,7 +206,7 @@ class MeilisearchPlatform implements IFullTextSearchPlatform {
 	/**
 	 * @throws Exception
 	 */
-	private function throwPlatformTemporaryException(CommunicationException $e): void {
+	private function throwPlatformTemporaryException(Exception $e): void {
 		throw new PlatformTemporaryException($e->getMessage(), (int)$e->getCode(), $e);
 	}
 
@@ -235,6 +237,7 @@ class MeilisearchPlatform implements IFullTextSearchPlatform {
 				$this->updateNewIndexResult(
 					$index, 'index not deleted', 'issue while deleting index', IRunner::RESULT_TYPE_WARNING
 				);
+				throw $e;
 			}
 		}
 	}

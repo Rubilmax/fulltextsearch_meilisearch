@@ -18,6 +18,7 @@ use OCP\FullTextSearch\Model\ISearchRequestSimpleQuery;
 
 class SearchMappingService {
 	private const DEFAULT_PAGE_SIZE = 20;
+	private const EXCERPT_WORDS = 50;
 	private const FILTERABLE_FIELDS = [
 		'owner',
 		'users',
@@ -58,16 +59,23 @@ class SearchMappingService {
 		$size = ($requestedSize > 0) ? $requestedSize : self::DEFAULT_PAGE_SIZE;
 
 		$filter = $this->buildFilterExpression($request, $access, $providerId);
-
+		$attributes = $this->getSearchAttributes($request);
 		$params = [
 			'filter' => $filter,
 			'limit' => $size,
 			'offset' => ($page - 1) * $size,
-			'attributesToHighlight' => $this->getHighlightAttributes($request),
+			'attributesToRetrieve' => ['id', 'hash', 'lastModified', 'source', 'title'],
+			'attributesToHighlight' => $attributes,
+			'attributesToCrop' => array_values(array_unique(array_merge(['title'], $attributes))),
+			'cropLength' => self::EXCERPT_WORDS,
 			'highlightPreTag' => '',
 			'highlightPostTag' => '',
 			'showMatchesPosition' => true,
 		];
+		// Default index settings include nested parts, even when a requested part has no indexed values yet.
+		if ($request->getLimitFields() !== [] || count($attributes) === 2) {
+			$params['attributesToSearchOn'] = $attributes;
+		}
 
 		return ['query' => $searchString, 'params' => $params];
 	}
@@ -340,20 +348,29 @@ class SearchMappingService {
 	 *
 	 * @return array
 	 */
-	private function getHighlightAttributes(ISearchRequest $request): array {
+	private function getSearchAttributes(ISearchRequest $request): array {
 		$attrs = ['content', 'title'];
 		foreach ($request->getParts() as $part) {
 			if (!is_scalar($part)) {
 				continue;
 			}
 			$part = trim((string)$part);
-			if ($part === '') {
+			if (preg_match('/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/', $part) !== 1) {
 				continue;
 			}
 			$attrs[] = 'parts.' . $part;
 		}
 
-		return array_values(array_unique($attrs));
+		$attrs = array_values(array_unique($attrs));
+		$limits = $request->getLimitFields();
+		if ($limits !== []) {
+			$attrs = array_values(array_filter($attrs, static fn (string $field): bool => in_array($field, $limits, true)));
+		}
+		if ($attrs === []) {
+			throw new SearchQueryGenerationException('No supported searchable fields requested');
+		}
+
+		return $attrs;
 	}
 
 
