@@ -7,10 +7,10 @@ declare(strict_types=1);
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-namespace OCA\FullTextSearch_Elasticsearch\Tests\Unit\AuditLog;
+namespace OCA\FullTextSearch_Meilisearch\Tests\Unit\AuditLog;
 
-use OCA\FullTextSearch_Elasticsearch\AuditLog\AuditLogger;
-use OCA\FullTextSearch_Elasticsearch\AuditLog\Operation;
+use OCA\FullTextSearch_Meilisearch\AuditLog\AuditLogger;
+use OCA\FullTextSearch_Meilisearch\AuditLog\Operation;
 use OCP\EventDispatcher\IEventDispatcher;
 use OCP\Log\Audit\CriticalActionPerformedEvent;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -32,12 +32,12 @@ class AuditLoggerTest extends TestCase {
 			->method('dispatchTyped')
 			->with($this->callback(function (CriticalActionPerformedEvent $event): bool {
 				$this->assertSame('Settings changed: %s', $event->getLogMessage());
-				$this->assertSame(['keys' => 'elastic_host'], $event->getParameters());
+				$this->assertSame(['keys' => 'meilisearch_host'], $event->getParameters());
 				$this->assertFalse($event->getObfuscateParameters());
-				$this->assertTrue(AuditEvents::hasOperation($event, 'fulltextsearch_elasticsearch.settings.updated'));
+				$this->assertTrue(AuditEvents::hasOperation($event, 'fulltextsearch_meilisearch.settings.updated'));
 				return true;
 			}));
 
-		$this->auditLogger->log(Operation::SettingsUpdated, 'Settings changed: %s', ['keys' => 'elastic_host']);
+		$this->auditLogger->log(Operation::SettingsUpdated, 'Settings changed: %s', ['keys' => 'meilisearch_host']);
 	}
 }

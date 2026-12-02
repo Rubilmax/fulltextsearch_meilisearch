@@ -1,19 +1,19 @@
 {
-  "name": "nextcloud/fulltextsearch_elasticsearch",
-  "description": "fulltextsearch_elasticsearch",
+  "name": "nextcloud/fulltextsearch_meilisearch",
+  "description": "fulltextsearch_meilisearch",
   "minimum-stability": "stable",
   "license": "agpl",
   "config": {
     "optimize-autoloader": true,
     "classmap-authoritative": true,
-    "autoloader-suffix": "FullTextSearch_Elasticsearch",
+    "autoloader-suffix": "FullTextSearch_Meilisearch",
     "platform": {
       "php": "8.3"
     },
     "sort-packages": true,
     "allow-plugins": {
-      "php-http/discovery": true,
-      "bamarni/composer-bin-plugin": true
+      "bamarni/composer-bin-plugin": true,
+      "php-http/discovery": true
     }
   },
   "authors": [
@@ -24,48 +24,29 @@
   ],
   "autoload": {
     "psr-4": {
-      "OCA\\FullTextSearch_Elasticsearch\\": "lib/"
+      "OCA\\FullTextSearch_Meilisearch\\": "lib/"
     }
   },
   "scripts": {
-    "cs:check": "php-cs-fixer fix --dry-run --diff",
-    "cs:fix": "php-cs-fixer fix",
+    "cs:check": "./vendor-bin/csfixer/vendor/bin/php-cs-fixer fix --dry-run --diff",
+    "cs:fix": "./vendor-bin/csfixer/vendor/bin/php-cs-fixer fix",
     "psalm": "./vendor-bin/psalm/vendor/bin/psalm --threads=1",
     "psalm:update-baseline": "./vendor-bin/psalm/vendor/bin/psalm --threads=1 --update-baseline",
     "psalm:clear": "./vendor-bin/psalm/vendor/bin/psalm --clear-cache && psalm --clear-global-cache",
     "psalm:fix": "./vendor-bin/psalm/vendor/bin/psalm --alter --issues=InvalidReturnType,InvalidNullableReturnType,MissingParamType,InvalidFalsableReturnType",
-	"phpstan": "phpstan analyse -c phpstan.neon",
     "test": [
       "@test:unit"
     ],
-    "test:unit": "./vendor-bin/phpunit/vendor/bin/phpunit -c tests/unit/phpunit.xml",
-    "lint": "find . -name \\*.php -not -path './vendor/*' -not -path './vendor-bin/*' -not -path './es8/vendor/*' -not -path './es8/vendor-bin/*' -not -path './lib/Vendor*/*' -not -path './tests/stubs/*' -print0 | xargs -0 -n1 php -l",
-    "post-install-cmd": [
-      "@composer bin all install --ignore-platform-reqs",
-      "@php vendor/bin/php-scoper add-prefix --force",
-      "rm -Rf lib/Vendor && mv build lib/Vendor",
-      "find lib/Vendor/ -maxdepth 1 -mindepth 1 -type d | cut -d '/' -f3 | xargs -I {} rm -Rf vendor/{}",
-      "@php lib-vendor-organizer.php lib/Vendor/ OCA\\\\FullTextSearch_Elasticsearch\\\\Vendor",
-      "@composer install --working-dir=es8",
-      "composer dump-autoload -o"
-    ],
-    "post-update-cmd": [
-      "@composer bin all install --ignore-platform-reqs",
-      "@php vendor/bin/php-scoper add-prefix --force",
-      "rm -Rf lib/Vendor && mv build lib/Vendor",
-      "find lib/Vendor/ -maxdepth 1 -mindepth 1 -type d | cut -d '/' -f3 | xargs -I {} rm -Rf vendor/{}",
-      "@php lib-vendor-organizer.php lib/Vendor/ OCA\\\\FullTextSearch_Elasticsearch\\\\Vendor",
-      "@composer install --working-dir=es8",
-      "composer dump-autoload -o"
-    ]
+    "test:unit": "php tests/unit/run.php",
+    "lint": "find . -name \\*.php -not -path './vendor/*' -not -path './vendor-bin/*' -print0 | xargs -0 -n1 php -l"
   },
   "require": {
     "bamarni/composer-bin-plugin": "^1.8",
-    "guzzlehttp/guzzle": "^8.5.4",
-    "elasticsearch/elasticsearch": "^9.2"
+    "guzzlehttp/guzzle": "^7.0.0",
+    "meilisearch/meilisearch-php": "^1.0"
   },
   "require-dev": {
-    "nextcloud/ocp": "dev-master"
+    "nextcloud/ocp": "^35.0"
   },
   "autoload-dev": {
     "psr-4": {

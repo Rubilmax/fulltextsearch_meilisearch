@@ -7,11 +7,11 @@ declare(strict_types=1);
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-namespace OCA\FullTextSearch_Elasticsearch\Tests\Unit\Service;
+namespace OCA\FullTextSearch_Meilisearch\Tests\Unit\Service;
 
-use OCA\FullTextSearch_Elasticsearch\AuditLog\AuditLogger;
-use OCA\FullTextSearch_Elasticsearch\AuditLog\Operation;
-use OCA\FullTextSearch_Elasticsearch\Service\ConfigService;
+use OCA\FullTextSearch_Meilisearch\AuditLog\AuditLogger;
+use OCA\FullTextSearch_Meilisearch\AuditLog\Operation;
+use OCA\FullTextSearch_Meilisearch\Service\ConfigService;
 use OCP\AppFramework\Services\IAppConfig;
 use PHPUnit\Framework\MockObject\MockObject;
 use Test\TestCase;
@@ -34,14 +34,19 @@ class ConfigServiceTest extends TestCase {
 	public function testSetConfigLogsSavedKeys(): void {
 		$this->auditLogger->expects($this->once())
 			->method('log')
-			->with(Operation::SettingsUpdated, 'Elasticsearch platform settings were changed: %s', ['keys' => 'elastic_host, fields_limit']);
+			->with(Operation::SettingsUpdated, 'Meilisearch platform settings were changed: %s', ['keys' => 'meilisearch_host, meilisearch_index, meilisearch_api_key']);
 
-		$this->service->setConfig(['elastic_host' => 'http://elastic:secret@es:9200', 'unknown' => 'x', 'fields_limit' => 5]);
+		$this->service->setConfig([
+			'meilisearch_host' => 'https://localhost:7700',
+			'unknown' => 'x',
+			'meilisearch_index' => 'catalog',
+			'meilisearch_api_key' => 'test-only fixture',
+		]);
 	}
 
 	public function testSetConfigWithoutKnownKeysLogsNothing(): void {
 		$this->auditLogger->expects($this->never())->method('log');
 
-		$this->service->setConfig(['unknown' => 'x']);
+		$this->service->setConfig(['unknown' => 'x', 'meilisearch_host' => []]);
 	}
 }

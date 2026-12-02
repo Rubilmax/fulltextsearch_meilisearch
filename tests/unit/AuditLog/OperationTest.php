@@ -7,9 +7,9 @@ declare(strict_types=1);
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-namespace OCA\FullTextSearch_Elasticsearch\Tests\Unit\AuditLog;
+namespace OCA\FullTextSearch_Meilisearch\Tests\Unit\AuditLog;
 
-use OCA\FullTextSearch_Elasticsearch\AuditLog\Operation;
+use OCA\FullTextSearch_Meilisearch\AuditLog\Operation;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Test\TestCase;
 
@@ -20,7 +20,7 @@ class OperationTest extends TestCase {
 
 	#[DataProvider('dataOperations')]
 	public function testOperationFormat(Operation $operation): void {
-		$this->assertMatchesRegularExpression('/^fulltextsearch_elasticsearch\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/', $operation->value);
+		$this->assertMatchesRegularExpression('/^fulltextsearch_meilisearch\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/', $operation->value);
 		$this->assertNotSame('', $operation->description());
 	}
 }

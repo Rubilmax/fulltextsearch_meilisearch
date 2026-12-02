@@ -6,7 +6,7 @@
 <phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
 		 bootstrap="bootstrap.php"
 		 xsi:noNamespaceSchemaLocation="https://schema.phpunit.de/10.5/phpunit.xsd">
-	<testsuite name="Nextcloud - Fulltextsearch Elasticsearch App Tests">
+	<testsuite name="Nextcloud - Fulltextsearch Meilisearch App Tests">
 		<directory suffix="Test.php">.</directory>
 	</testsuite>
 	<source>
