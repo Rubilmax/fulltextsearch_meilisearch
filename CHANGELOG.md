@@ -4,6 +4,41 @@
 -->
 # Changelog
 
+### 35.0.0
+
+- support Nextcloud 35 and validate against its public API
+- skip document deletion and provider reset when the Meilisearch index does not exist yet
+- update bundled Guzzle packages to resolve security advisories
+
+### 34.0.3
+
+- update every bundled translation for Meilisearch and cover all displayed settings strings
+- localize invalid and unknown setting errors
+
+### 34.0.2
+
+- use Nextcloud 34 declarative settings with native autosave behavior
+- default the runtime Meilisearch index to `nextcloud` while preserving explicitly saved empty values
+- preserve and mask existing API keys when editing other settings
+
+### 34.0.1
+
+- fix temporary Meilisearch communication failures during indexing with the fulltextsearch fork
+- require the rubilmax/fulltextsearch fork and align the Nextcloud minimum version
+- harden reset and optional PDF extraction behavior
+
+### 34.0.0
+
+- compat nc34
+- use a high Nextcloud max-version cap so future major upgrades are not blocked by default
+
+### 32.0.0
+
+- BREAKING CHANGE: replace Elasticsearch backend with Meilisearch
+- compat nc32
+- new configuration: Meilisearch host, index name, API key
+- remove Elasticsearch-specific features: ingest pipelines, custom analyzers, wildcard/regex filters
+- simplified build (no more php-scoper or ES8 fallback)
 
 ### 31.0.0
 
@@ -198,4 +233,3 @@ First stable release
 ### BETA v0.3.0
 
 - First Beta
-

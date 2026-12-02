@@ -3,15 +3,4 @@
 \.idea/
 /build/
 /vendor/
-
-node_modules/
-js
-css
-/lib/VendorPsr/
-/es8/vendor/
-/es8/lib/Vendor8/
-/es8/lib/Vendor8Psr/
-/es8/build/
-vendor-bin/*/vendor/
-es8/vendor-bin/php-scoper/vendor
-.php-cs-fixer.cache
+/vendor-bin/*/vendor/

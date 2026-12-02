@@ -1,5 +1,4 @@
 <?php
-
 declare(strict_types=1);
 
 /**
@@ -7,66 +6,59 @@ declare(strict_types=1);
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-namespace OCA\FullTextSearch_Elasticsearch\Service;
+namespace OCA\FullTextSearch_Meilisearch\Service;
+
 
 use Exception;
+use Meilisearch\Client;
+use Meilisearch\Exceptions\ApiException;
 use OC\FullTextSearch\Model\DocumentAccess;
 use OC\FullTextSearch\Model\IndexDocument;
-use OCA\FullTextSearch_Elasticsearch\Exceptions\ConfigurationException;
-use OCA\FullTextSearch_Elasticsearch\Exceptions\SearchQueryGenerationException;
-use OCA\FullTextSearch_Elasticsearch\Tools\Traits\TArrayTools;
-use OCA\FullTextSearch_Elasticsearch\Vendor\Elastic\Elasticsearch\Client;
-use OCA\FullTextSearch_Elasticsearch\Vendor\Elastic\Elasticsearch\Exception\ClientResponseException;
-use OCA\FullTextSearch_Elasticsearch\Vendor\Elastic\Elasticsearch\Exception\MissingParameterException;
-use OCA\FullTextSearch_Elasticsearch\Vendor\Elastic\Elasticsearch\Exception\ServerResponseException;
-use OCA\FullTextSearch_Elasticsearch\Vendor8\Elastic\Elasticsearch\Client as Client8;
-use OCA\FullTextSearch_Elasticsearch\Vendor8\Elastic\Elasticsearch\Exception\ClientResponseException as ClientResponseException8;
-use OCA\FullTextSearch_Elasticsearch\Vendor8\Elastic\Elasticsearch\Exception\MissingParameterException as MissingParameterException8;
-use OCA\FullTextSearch_Elasticsearch\Vendor8\Elastic\Elasticsearch\Exception\ServerResponseException as ServerResponseException8;
+use OCA\FullTextSearch_Meilisearch\Exceptions\ConfigurationException;
+use OCA\FullTextSearch_Meilisearch\Exceptions\SearchQueryGenerationException;
+use OCA\FullTextSearch_Meilisearch\Tools\Traits\TArrayTools;
 use OCP\FullTextSearch\Model\IDocumentAccess;
 use OCP\FullTextSearch\Model\IIndexDocument;
 use OCP\FullTextSearch\Model\ISearchResult;
 use Psr\Log\LoggerInterface;
 
-/**
- * Class SearchService
- *
- * @package OCA\FullTextSearch_Elasticsearch\Service
- */
+
 class SearchService {
 	use TArrayTools;
 
 	public function __construct(
 		private SearchMappingService $searchMappingService,
-		private LoggerInterface $logger,
+		private ConfigService $configService,
+		private LoggerInterface $logger
 	) {
 	}
 
 	/**
-	 * @param Client|Client8 $client
+	 * @param Client $client
 	 * @param ISearchResult $searchResult
 	 * @param IDocumentAccess $access
 	 *
 	 * @throws Exception
 	 */
 	public function searchRequest(
-		Client|Client8 $client,
+		Client $client,
 		ISearchResult $searchResult,
-		IDocumentAccess $access,
+		IDocumentAccess $access
 	): void {
 		try {
 			$this->logger->debug('New search request', ['searchResult' => $searchResult]);
 			$query = $this->searchMappingService->generateSearchQuery(
 				$searchResult->getRequest(), $access, $searchResult->getProvider()
-					->getId()
+																   ->getId()
 			);
-		} catch (SearchQueryGenerationException $e) {
+		} catch (SearchQueryGenerationException) {
 			return;
 		}
 
 		try {
-			$this->logger->debug('Searching ES', ['params' => $query['params'] ?? []]);
-			$result = $client->search($query['params']);
+			$this->logger->debug('Searching Meilisearch', ['params' => $query['params'] ?? []]);
+			$index = $client->index($this->configService->getMeilisearchIndex());
+			$result = $index->search($query['query'], $query['params']);
 		} catch (Exception $e) {
 			$this->logger->debug(
 				'exception while searching',
@@ -79,60 +71,96 @@ class SearchService {
 			throw $e;
 		}
 
-		$this->logger->debug('result from ES', ['result' => $result]);
-		$this->updateSearchResult($searchResult, $result->asArray());
+		$raw = $this->extractRawSearchResult($result);
+		$this->logger->debug('result from Meilisearch', ['result' => $raw]);
+		$this->updateSearchResult($searchResult, $raw);
 
-		foreach ($result['hits']['hits'] as $entry) {
+		$hits = $raw['hits'] ?? [];
+		if (!is_array($hits)) {
+			$hits = [];
+		}
+
+		foreach ($hits as $entry) {
+			if (!is_array($entry) || !array_key_exists('id', $entry)) {
+				continue;
+			}
+
 			$searchResult->addDocument($this->parseSearchEntry($entry, $access->getViewerId()));
 		}
 
 		$this->logger->debug('Search Result', ['searchResult' => $searchResult]);
 	}
 
+
 	/**
-	 * @param Client|Client8 $client
+	 * @param Client $client
 	 * @param string $providerId
 	 * @param string $documentId
 	 *
 	 * @return IIndexDocument
 	 * @throws ConfigurationException
-	 * @throws ClientResponseException|ClientResponseException8
-	 * @throws MissingParameterException|MissingParameterException8
-	 * @throws ServerResponseException|ServerResponseException8
+	 * @throws ApiException
 	 */
 	public function getDocument(
-		Client|Client8 $client,
+		Client $client,
 		string $providerId,
-		string $documentId,
+		string $documentId
 	): IIndexDocument {
-		$query = $this->searchMappingService->getDocumentQuery($providerId, $documentId);
-		$result = $client->get($query);
+		$index = $client->index($this->configService->getMeilisearchIndex());
+		$result = null;
+		$lastNotFound = null;
+		$docIds = IndexMappingService::getDocumentIdCandidates($providerId, $documentId);
+		foreach ($docIds as $candidatePos => $docId) {
+			try {
+				$result = $index->getDocument($docId);
+				break;
+			} catch (ApiException $e) {
+				$statusCode = (int)$e->getCode();
+				if ($statusCode === 404) {
+					$lastNotFound = $e;
+					continue;
+				}
 
-		$access = new DocumentAccess($result['_source']['owner']);
-		$access->setUsers($result['_source']['users']);
-		$access->setGroups($result['_source']['groups']);
-		$access->setCircles($result['_source']['circles']);
-		$access->setLinks($result['_source']['links']);
+				// Ignore invalid-id errors on legacy fallback candidate and keep the primary error semantics.
+				$isLegacyFallbackCandidate = ($candidatePos > 0);
+				if ($isLegacyFallbackCandidate && ($statusCode === 400 || $statusCode === 422)) {
+					continue;
+				}
 
-		$index = new IndexDocument($providerId, $documentId);
-		$index->setAccess($access);
-		$index->setMetaTags($result['_source']['metatags']);
-		$index->setSubTags($result['_source']['subtags']);
-		$index->setTags($result['_source']['tags']);
-		//		$index->setMore($result['_source']['more']);
-		$index->setHash($result['_source']['hash']);
-		$index->setModifiedTime($result['_source']['lastModified'] ?? 0);
-		$index->setSource($result['_source']['source']);
-		$index->setTitle($result['_source']['title']);
-		$index->setParts($result['_source']['parts']);
+				throw $e;
+			}
+		}
 
-		$this->getDocumentInfos($index, $result['_source']);
+		$result = $this->extractRawDocumentResult($result);
+		if ($result === [] && $lastNotFound !== null) {
+			throw $lastNotFound;
+		}
 
-		$content = $this->get('content', $result['_source'], '');
-		$index->setContent($content);
+		$access = new DocumentAccess((string)($result['owner'] ?? ''));
+		$access->setUsers((array)($result['users'] ?? []));
+		$access->setGroups((array)($result['groups'] ?? []));
+		$access->setCircles((array)($result['circles'] ?? []));
+		$access->setLinks((array)($result['links'] ?? []));
 
-		return $index;
+		$doc = new IndexDocument($providerId, $documentId);
+		$doc->setAccess($access);
+		$doc->setMetaTags((array)($result['metatags'] ?? []));
+		$doc->setSubTags((array)($result['subtags'] ?? []));
+		$doc->setTags((array)($result['tags'] ?? []));
+		$doc->setHash((string)($result['hash'] ?? ''));
+		$doc->setModifiedTime((int)($result['lastModified'] ?? 0));
+		$doc->setSource((string)($result['source'] ?? ''));
+		$doc->setTitle((string)($result['title'] ?? ''));
+		$doc->setParts((array)($result['parts'] ?? []));
+
+		$this->getDocumentInfos($doc, $result);
+
+		$content = $this->get('content', $result, '');
+		$doc->setContent($content);
+
+		return $doc;
 	}
+
 
 	/**
 	 * @param IndexDocument $index
@@ -141,6 +169,10 @@ class SearchService {
 	private function getDocumentInfos(IndexDocument $index, array $source): void {
 		$ak = array_keys($source);
 		foreach ($ak as $k) {
+			if (!is_string($k)) {
+				continue;
+			}
+
 			if (str_starts_with($k, 'info_')) {
 				continue;
 			}
@@ -164,23 +196,19 @@ class SearchService {
 		}
 	}
 
+
 	/**
 	 * @param ISearchResult $searchResult
 	 * @param array $result
 	 */
 	private function updateSearchResult(ISearchResult $searchResult, array $result): void {
-		$searchResult->setRawResult(json_encode($result));
-
-		$total = $result['hits']['total'];
-		if (is_array($total)) {
-			$total = $total['value'];
-		}
-
-		$searchResult->setTotal($total);
-		$searchResult->setMaxScore($this->getInt('max_score', $result['hits'], 0));
-		$searchResult->setTime($result['took']);
-		$searchResult->setTimedOut($result['timed_out']);
+		$searchResult->setRawResult($this->encodeJson($result));
+		$searchResult->setTotal((int)($result['estimatedTotalHits'] ?? $result['totalHits'] ?? 0));
+		$searchResult->setMaxScore(0);
+		$searchResult->setTime((int)($result['processingTimeMs'] ?? 0));
+		$searchResult->setTimedOut(false);
 	}
+
 
 	/**
 	 * @param array $entry
@@ -192,36 +220,147 @@ class SearchService {
 		$access = new DocumentAccess();
 		$access->setViewerId($viewerId);
 
-		[$providerId, $documentId] = explode(':', $entry['_id'], 2);
+		[$providerId, $documentId] = IndexMappingService::decodeDocumentId((string)$entry['id']);
 		$document = new IndexDocument($providerId, $documentId);
 		$document->setAccess($access);
-		$document->setHash($this->get('hash', $entry['_source']));
-		$document->setModifiedTime($this->getInt('lastModified', $entry['_source']));
-		$document->setScore($this->get('_score', $entry, '0'));
-		$document->setSource($this->get('source', $entry['_source']));
-		$document->setTitle($this->get('title', $entry['_source']));
+		$document->setHash($this->get('hash', $entry));
+		$document->setModifiedTime($this->getInt('lastModified', $entry));
+		$document->setScore('0');
+		$document->setSource($this->get('source', $entry));
+		$document->setTitle($this->get('title', $entry));
 
-		$document->setExcerpts(
-			$this->parseSearchEntryExcerpts(
-				(array_key_exists('highlight', $entry)) ? $entry['highlight'] : []
-			)
-		);
+		$formatted = $entry['_formatted'] ?? [];
+		if (!is_array($formatted)) {
+			$formatted = [];
+		}
+		$document->setExcerpts($this->parseSearchEntryExcerpts($formatted));
 
 		return $document;
 	}
 
-	private function parseSearchEntryExcerpts(array $highlights): array {
+
+	/**
+	 * Parse excerpts from Meilisearch _formatted response.
+	 *
+	 * @param array $formatted
+	 * @return array
+	 */
+	private function parseSearchEntryExcerpts(array $formatted): array {
 		$result = [];
-		foreach (array_keys($highlights) as $source) {
-			foreach ($highlights[$source] as $highlight) {
-				$result[]
-					= [
-						'source' => $source,
-						'excerpt' => $highlight
-					];
+		$seen = [];
+		$fields = ['content', 'title'];
+		foreach ($fields as $field) {
+			if (isset($formatted[$field]) && is_string($formatted[$field]) && $formatted[$field] !== '') {
+				$result[] = [
+					'source' => $field,
+					'excerpt' => $formatted[$field]
+				];
+				$seen[$field] = true;
 			}
 		}
 
+		$parts = $formatted['parts'] ?? [];
+		if (is_array($parts)) {
+			foreach ($parts as $part => $excerpt) {
+				if (!is_string($part) || !is_string($excerpt) || $excerpt === '') {
+					continue;
+				}
+
+				$source = 'parts.' . $part;
+				$result[] = [
+					'source' => $source,
+					'excerpt' => $excerpt
+				];
+				$seen[$source] = true;
+			}
+		}
+
+		foreach ($formatted as $field => $excerpt) {
+			if (!is_string($field) || !str_starts_with($field, 'parts.')) {
+				continue;
+			}
+			if (!is_string($excerpt) || $excerpt === '' || isset($seen[$field])) {
+				continue;
+			}
+
+			$result[] = [
+				'source' => $field,
+				'excerpt' => $excerpt
+			];
+		}
+
 		return $result;
+	}
+
+	/**
+	 * @param mixed $result
+	 *
+	 * @return array
+	 */
+	private function extractRawSearchResult(mixed $result): array {
+		if (is_array($result)) {
+			return $result;
+		}
+
+		if (is_object($result) && method_exists($result, 'getRaw')) {
+			$raw = $result->getRaw();
+			if (is_array($raw)) {
+				return $raw;
+			}
+		}
+
+		if (is_object($result) && method_exists($result, 'toArray')) {
+			$raw = $result->toArray();
+			if (is_array($raw)) {
+				return $raw;
+			}
+		}
+
+		return [];
+	}
+
+	/**
+	 * @param mixed $result
+	 *
+	 * @return array
+	 */
+	private function extractRawDocumentResult(mixed $result): array {
+		if (is_array($result)) {
+			return $result;
+		}
+
+		if (is_object($result) && method_exists($result, 'getRaw')) {
+			$raw = $result->getRaw();
+			if (is_array($raw)) {
+				return $raw;
+			}
+		}
+
+		if (is_object($result) && method_exists($result, 'toArray')) {
+			$raw = $result->toArray();
+			if (is_array($raw)) {
+				return $raw;
+			}
+		}
+
+		if (is_object($result)) {
+			return (array)$result;
+		}
+
+		return [];
+	}
+
+	/**
+	 * @param array $data
+	 *
+	 * @return string
+	 */
+	private function encodeJson(array $data): string {
+		$json = json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE);
+		if ($json === false) {
+			return '{}';
+		}
+
+		return $json;
 	}
 }

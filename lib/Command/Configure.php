@@ -7,28 +7,31 @@ declare(strict_types=1);
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-namespace OCA\FullTextSearch_Elasticsearch\Command;
+namespace OCA\FullTextSearch_Meilisearch\Command;
 
 use Exception;
 use OC\Core\Command\Base;
-use OCA\FullTextSearch_Elasticsearch\Service\ConfigService;
-use Symfony\Component\Console\Input\InputArgument;
+use OCA\FullTextSearch_Meilisearch\ConfigLexicon;
+use OCA\FullTextSearch_Meilisearch\Service\ConfigService;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
 class Configure extends Base {
 
 	public function __construct(
-		private ConfigService $configService,
+		private ConfigService $configService
 	) {
 		parent::__construct();
 	}
 
 	protected function configure() {
 		parent::configure();
-		$this->setName('fulltextsearch_elasticsearch:configure')
-			->addArgument('json', InputArgument::OPTIONAL, 'set config')
-			->setDescription('Configure the installation');
+		$this->setName('fulltextsearch_meilisearch:configure')
+			 ->addOption('host', null, InputOption::VALUE_REQUIRED, 'Address of the Meilisearch server')
+			 ->addOption('index', null, InputOption::VALUE_REQUIRED, 'Name of the index on Meilisearch')
+			 ->addOption('api-key', null, InputOption::VALUE_REQUIRED, 'API key for Meilisearch authentication')
+			 ->setDescription('Configure the installation');
 	}
 
 	/**
@@ -39,11 +42,28 @@ class Configure extends Base {
 	 * @throws Exception
 	 */
 	protected function execute(InputInterface $input, OutputInterface $output): int {
-		if ($input->getArgument('json')) {
-			$this->configService->setConfig(json_decode($input->getArgument('json'), true));
+		$config = [];
+		if ($input->getOption('host') !== null) {
+			$config[ConfigLexicon::MEILISEARCH_HOST] = $input->getOption('host');
+		}
+		if ($input->getOption('index') !== null) {
+			$config[ConfigLexicon::MEILISEARCH_INDEX] = $input->getOption('index');
+		}
+		if ($input->getOption('api-key') !== null) {
+			$config[ConfigLexicon::MEILISEARCH_API_KEY] = $input->getOption('api-key');
 		}
 
-		$output->writeln(json_encode($this->configService->getConfig(), JSON_PRETTY_PRINT));
+		if (!empty($config)) {
+			if (!$this->configService->checkConfig($config)) {
+				$output->writeln('<error>Invalid Meilisearch configuration values provided.</error>');
+				return self::FAILURE;
+			}
+
+			$this->configService->setConfig($config);
+		}
+
+		$json = json_encode($this->configService->getConfig(), JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE);
+		$output->writeln(($json === false) ? '{}' : $json);
 		return self::SUCCESS;
 	}
 }
