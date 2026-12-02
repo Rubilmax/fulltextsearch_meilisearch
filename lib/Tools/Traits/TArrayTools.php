@@ -7,14 +7,14 @@ declare(strict_types=1);
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-namespace OCA\FullTextSearch_Elasticsearch\Tools\Traits;
+namespace OCA\FullTextSearch_Meilisearch\Tools\Traits;
 
-use Exception;
 use JsonSerializable;
-use OCA\FullTextSearch_Elasticsearch\Tools\Exceptions\ArrayNotFoundException;
-use OCA\FullTextSearch_Elasticsearch\Tools\Exceptions\ItemNotFoundException;
-use OCA\FullTextSearch_Elasticsearch\Tools\Exceptions\MalformedArrayException;
-use OCA\FullTextSearch_Elasticsearch\Tools\Exceptions\UnknownTypeException;
+use OCA\FullTextSearch_Meilisearch\Tools\Exceptions\ArrayNotFoundException;
+use OCA\FullTextSearch_Meilisearch\Tools\Exceptions\ItemNotFoundException;
+use OCA\FullTextSearch_Meilisearch\Tools\Exceptions\MalformedArrayException;
+use OCA\FullTextSearch_Meilisearch\Tools\Exceptions\UnknownTypeException;
+use Throwable;
 
 trait TArrayTools {
 	public static $TYPE_NULL = 'Null';
@@ -23,6 +23,7 @@ trait TArrayTools {
 	public static $TYPE_BOOLEAN = 'Boolean';
 	public static $TYPE_INTEGER = 'Integer';
 	public static $TYPE_SERIALIZABLE = 'Serializable';
+
 
 	/**
 	 * @param string $k
@@ -57,6 +58,7 @@ trait TArrayTools {
 		return (string)$arr[$k];
 	}
 
+
 	/**
 	 * @param string $k
 	 * @param array $arr
@@ -90,6 +92,7 @@ trait TArrayTools {
 		return intval($arr[$k]);
 	}
 
+
 	/**
 	 * @param string $k
 	 * @param array $arr
@@ -120,8 +123,9 @@ trait TArrayTools {
 			return $default;
 		}
 
-		return intval($arr[$k]);
+		return (float)$arr[$k];
 	}
+
 
 	/**
 	 * @param string $k
@@ -138,7 +142,12 @@ trait TArrayTools {
 					return $default;
 				}
 
-				return $this->getBool($subs[1], $arr[$subs[0]], $default);
+				$r = $arr[$subs[0]];
+				if (!is_array($r)) {
+					return $default;
+				}
+
+				return $this->getBool($subs[1], $r, $default);
 			} else {
 				return $default;
 			}
@@ -164,10 +173,13 @@ trait TArrayTools {
 		return $default;
 	}
 
+
 	/**
 	 * @param string $k
 	 * @param array $arr
 	 * @param JsonSerializable|null $default
+	 *
+	 * @return mixed
 	 */
 	protected function getObj(string $k, array $arr, ?JsonSerializable $default = null): ?JsonSerializable {
 		if (!array_key_exists($k, $arr)) {
@@ -177,7 +189,12 @@ trait TArrayTools {
 					return $default;
 				}
 
-				return $this->getObj($subs[1], $arr[$subs[0]], $default);
+				$r = $arr[$subs[0]];
+				if (!is_array($r)) {
+					return $default;
+				}
+
+				return $this->getObj($subs[1], $r, $default);
 			} else {
 				return $default;
 			}
@@ -185,6 +202,7 @@ trait TArrayTools {
 
 		return $arr[$k];
 	}
+
 
 	/**
 	 * @param string $k
@@ -228,6 +246,7 @@ trait TArrayTools {
 		return $r;
 	}
 
+
 	/**
 	 * @param string $k
 	 * @param array $arr
@@ -256,6 +275,7 @@ trait TArrayTools {
 		return false;
 	}
 
+
 	/**
 	 * @param string $k
 	 * @param array $arr
@@ -275,12 +295,13 @@ trait TArrayTools {
 				$o->$method($item);
 
 				$r[] = $o;
-			} catch (Exception $e) {
+			} catch (Throwable $e) {
 			}
 		}
 
 		return $r;
 	}
+
 
 	/**
 	 * @param string $k
@@ -292,6 +313,10 @@ trait TArrayTools {
 	 */
 	protected function extractArray(string $k, string $value, array $list) {
 		foreach ($list as $arr) {
+			if (!is_array($arr)) {
+				continue;
+			}
+
 			if (!array_key_exists($k, $arr)) {
 				continue;
 			}
@@ -303,6 +328,7 @@ trait TArrayTools {
 
 		throw new ArrayNotFoundException();
 	}
+
 
 	/**
 	 * @param string $key
@@ -359,6 +385,7 @@ trait TArrayTools {
 		throw new ItemNotFoundException();
 	}
 
+
 	/**
 	 * @param array $keys
 	 * @param array $arr
@@ -374,6 +401,7 @@ trait TArrayTools {
 			}
 		}
 	}
+
 
 	/**
 	 * @param array $arr
