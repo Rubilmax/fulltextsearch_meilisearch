@@ -7,138 +7,306 @@ declare(strict_types=1);
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-namespace OCA\FullTextSearch_Elasticsearch\Service;
+namespace OCA\FullTextSearch_Meilisearch\Service;
 
-use OCA\FullTextSearch_Elasticsearch\ConfigLexicon;
-use OCA\FullTextSearch_Elasticsearch\Exceptions\AccessIsEmptyException;
-use OCA\FullTextSearch_Elasticsearch\Exceptions\ConfigurationException;
-use OCA\FullTextSearch_Elasticsearch\Vendor\Elastic\Elasticsearch\Client;
-use OCA\FullTextSearch_Elasticsearch\Vendor\Elastic\Elasticsearch\Exception\ClientResponseException;
-use OCA\FullTextSearch_Elasticsearch\Vendor\Elastic\Elasticsearch\Exception\MissingParameterException;
-use OCA\FullTextSearch_Elasticsearch\Vendor\Elastic\Elasticsearch\Exception\ServerResponseException;
-use OCA\FullTextSearch_Elasticsearch\Vendor8\Elastic\Elasticsearch\Client as Client8;
-use OCA\FullTextSearch_Elasticsearch\Vendor8\Elastic\Elasticsearch\Exception\ClientResponseException as ClientResponseException8;
-use OCA\FullTextSearch_Elasticsearch\Vendor8\Elastic\Elasticsearch\Exception\MissingParameterException as MissingParameterException8;
-use OCA\FullTextSearch_Elasticsearch\Vendor8\Elastic\Elasticsearch\Exception\ServerResponseException as ServerResponseException8;
-use OCP\AppFramework\Services\IAppConfig;
+use Meilisearch\Client;
+use Meilisearch\Exceptions\ApiException;
+use OCA\FullTextSearch_Meilisearch\Exceptions\AccessIsEmptyException;
+use OCA\FullTextSearch_Meilisearch\Exceptions\ClientException;
+use OCA\FullTextSearch_Meilisearch\Exceptions\ConfigurationException;
 use OCP\FullTextSearch\Model\IIndexDocument;
 
-/**
- * Class IndexMappingService
- *
- * @package OCA\FullTextSearch_Elasticsearch\Service
- */
+
 class IndexMappingService {
-
-	public const INGEST_PIPELINE_ID = 'attachment';
-
-	/**
-	 * Bump this whenever generateGlobalIngest() changes, so existing installations
-	 * get their pipeline updated on the next index run.
-	 */
-	public const INGEST_PIPELINE_VERSION = 1;
-
-	/** Set on every document processed by the current pipeline */
-	public const INGEST_PIPELINE_VERSION_FIELD = 'ingest_pipeline_version';
+	private const LEGACY_ID_SEPARATOR = '_-_';
+	private const ESCAPED_ID_PREFIX = 'h_';
+	private const TASK_TIMEOUT_MS = 300000;
+	private const TASK_POLL_INTERVAL_MS = 100;
+	private const REQUIRED_SETTINGS = [
+		'filterableAttributes' => [
+			'owner', 'users', 'groups', 'circles', 'links',
+			'provider', 'metatags', 'subtags', 'tags', 'source',
+			'lastModified',
+		],
+		'searchableAttributes' => [
+			'title', 'content', 'parts',
+		],
+		'sortableAttributes' => [
+			'lastModified',
+		],
+		'displayedAttributes' => ['*'],
+	];
 
 	public function __construct(
 		private ConfigService $configService,
-		private readonly IAppConfig $appConfig,
 	) {
 	}
 
+
 	/**
-	 * @param Client|Client8 $client
-	 * @param IIndexDocument $document
-	 *
-	 * @return array
-	 * @throws AccessIsEmptyException
-	 * @throws ConfigurationException
-	 * @throws ClientResponseException|ClientResponseException8
-	 * @throws MissingParameterException|MissingParameterException8
-	 * @throws ServerResponseException|ServerResponseException8
+	 * Encode a providerId:documentId pair into a Meilisearch-safe document ID.
+	 * Meilisearch requires alphanumeric IDs (plus - and _).
 	 */
-	public function indexDocumentNew(Client|Client8 $client, IIndexDocument $document): array {
-		$index = [
-			'index'
-				=> [
-					'index' => $this->configService->getElasticIndex(),
-					'id' => $document->getProviderId() . ':' . $document->getId(),
-					'body' => $this->generateIndexBody($document)
-				]
-		];
+	public static function encodeDocumentId(string $providerId, string $documentId): string {
+		if (self::requiresEscapedId($providerId, $documentId)) {
+			return self::encodeEscapedDocumentId($providerId, $documentId);
+		}
 
-		$this->onIndexingDocument($document, $index);
-		$result = $client->index($index['index']);
-
-		return $result->asArray();
+		return self::encodeLegacyDocumentId($providerId, $documentId);
 	}
 
 	/**
-	 * @param Client|Client8 $client
-	 * @param IIndexDocument $document
+	 * Candidate IDs used for backwards-compatible lookups/deletes.
 	 *
-	 * @return array
-	 * @throws AccessIsEmptyException
-	 * @throws ClientResponseException|ClientResponseException8
-	 * @throws ConfigurationException
-	 * @throws MissingParameterException|MissingParameterException8
-	 * @throws ServerResponseException|ServerResponseException8
+	 * @return string[]
 	 */
-	public function indexDocumentUpdate(Client|Client8 $client, IIndexDocument $document): array {
-		$index = [
-			'index'
-				=> [
-					'index' => $this->configService->getElasticIndex(),
-					'id' => $document->getProviderId() . ':' . $document->getId(),
-					'body' => ['doc' => $this->generateIndexBody($document)]
+	public static function getDocumentIdCandidates(string $providerId, string $documentId): array {
+		return array_values(
+			array_unique(
+				[
+					self::encodeDocumentId($providerId, $documentId),
+					self::encodeLegacyDocumentId($providerId, $documentId),
 				]
-		];
+			)
+		);
+	}
 
-		$this->onIndexingDocument($document, $index);
+
+	/**
+	 * Decode a Meilisearch document ID back to [providerId, documentId].
+	 */
+	public static function decodeDocumentId(string $encodedId): array {
+		$decodedEscaped = self::decodeEscapedDocumentId($encodedId);
+		if ($decodedEscaped !== null) {
+			return $decodedEscaped;
+		}
+
+		$decoded = str_replace(self::LEGACY_ID_SEPARATOR, ':', $encodedId);
+		$parts = explode(':', $decoded, 2);
+		if (count($parts) < 2) {
+			return [$parts[0] ?? '', ''];
+		}
+
+		return [$parts[0], $parts[1]];
+	}
+
+	/**
+	 * Legacy encoding used before collision-safe IDs were introduced.
+	 */
+	private static function encodeLegacyDocumentId(string $providerId, string $documentId): string {
+		return str_replace(':', self::LEGACY_ID_SEPARATOR, $providerId . ':' . $documentId);
+	}
+
+	/**
+	 * Collision-safe encoding for IDs that cannot be represented safely with legacy encoding.
+	 */
+	private static function encodeEscapedDocumentId(string $providerId, string $documentId): string {
+		return self::ESCAPED_ID_PREFIX . bin2hex($providerId) . '_' . bin2hex($documentId);
+	}
+
+	private static function requiresEscapedId(string $providerId, string $documentId): bool {
+		if (str_contains($providerId, self::LEGACY_ID_SEPARATOR) || str_contains($documentId, self::LEGACY_ID_SEPARATOR)) {
+			return true;
+		}
+
+		return (
+			preg_match('/^[A-Za-z0-9_:-]+$/', $providerId) !== 1
+			|| preg_match('/^[A-Za-z0-9_:-]+$/', $documentId) !== 1
+		);
+	}
+
+	/**
+	 * Decode collision-safe IDs. Returns null when the format is not matched.
+	 */
+	private static function decodeEscapedDocumentId(string $encodedId): ?array {
+		if (!str_starts_with($encodedId, self::ESCAPED_ID_PREFIX)) {
+			return null;
+		}
+
+		$payload = substr($encodedId, strlen(self::ESCAPED_ID_PREFIX));
+		$separatorPos = strpos($payload, '_');
+		if ($separatorPos === false) {
+			return null;
+		}
+
+		$providerHex = substr($payload, 0, $separatorPos);
+		$documentHex = substr($payload, $separatorPos + 1);
+		if (!self::isHexData($providerHex) || !self::isHexData($documentHex)) {
+			return null;
+		}
+
+		$providerId = ($providerHex === '') ? '' : hex2bin($providerHex);
+		$documentId = ($documentHex === '') ? '' : hex2bin($documentHex);
+		if ($providerId === false || $documentId === false) {
+			return null;
+		}
+
+		return [$providerId, $documentId];
+	}
+
+	private static function isHexData(string $value): bool {
+		if ($value === '') {
+			return true;
+		}
+
+		if (strlen($value) % 2 !== 0) {
+			return false;
+		}
+
+		return preg_match('/^[a-f0-9]+$/', $value) === 1;
+	}
+
+
+	/**
+	 * @return string
+	 * @throws ConfigurationException
+	 */
+	public function getIndexName(): string {
+		return $this->configService->getMeilisearchIndex();
+	}
+
+	public static function indexExists(Client $client, string $name): bool {
 		try {
-			$result = $client->update($index['index']);
-
-			return $result->asArray();
-		} catch (ClientResponseException|ClientResponseException8 $e) {
-			return $this->indexDocumentNew($client, $document);
+			$client->getIndex($name);
+			return true;
+		} catch (ApiException $e) {
+			if ($e->errorCode === 'index_not_found') {
+				return false;
+			}
+			throw $e;
 		}
 	}
 
+
 	/**
-	 * @param Client|Client8 $client
+	 * Configure Meilisearch index settings (filterable, searchable, sortable attributes).
+	 *
+	 * @param Client $client
+	 * @throws ConfigurationException
+	 */
+	public function configureIndexSettings(Client $client): void {
+		$index = $client->index($this->configService->getMeilisearchIndex());
+		$settings = self::getChangedSettings($index->getSettings());
+		if ($settings === []) {
+			return;
+		}
+
+		$this->waitForTaskCompletion($client, $index->updateSettings($settings));
+	}
+
+
+	/**
+	 * @param Client $client
+	 * @param IIndexDocument $document
+	 *
+	 * @return array
+	 * @throws AccessIsEmptyException
+	 * @throws ConfigurationException
+	 */
+	public function indexDocumentNew(Client $client, IIndexDocument $document): array {
+		$index = $client->index($this->configService->getMeilisearchIndex());
+
+		$body = $this->generateIndexBody($document);
+		$body['id'] = self::encodeDocumentId($document->getProviderId(), $document->getId());
+
+		$result = $this->waitForTaskCompletion($client, $index->addDocuments([$body]));
+
+		return (array) $result;
+	}
+
+
+	/**
+	 * @param Client $client
+	 * @param IIndexDocument $document
+	 *
+	 * @return array
+	 * @throws AccessIsEmptyException
+	 * @throws ConfigurationException
+	 */
+	public function indexDocumentUpdate(Client $client, IIndexDocument $document): array {
+		$index = $client->index($this->configService->getMeilisearchIndex());
+
+		$body = $this->generateIndexBody($document);
+		$body['id'] = self::encodeDocumentId($document->getProviderId(), $document->getId());
+
+		$result = $this->waitForTaskCompletion($client, $index->updateDocuments([$body]));
+
+		return (array) $result;
+	}
+
+
+	/**
+	 * @param Client $client
 	 * @param string $providerId
 	 * @param string $documentId
 	 *
 	 * @throws ConfigurationException
-	 * @throws MissingParameterException|MissingParameterException8
-	 * @throws ServerResponseException|ServerResponseException8
 	 */
-	public function indexDocumentRemove(Client|Client8 $client, string $providerId, string $documentId): void {
-		$index = [
-			'index'
-				=> [
-					'index' => $this->configService->getElasticIndex(),
-					'id' => $providerId . ':' . $documentId,
-				]
-		];
+	public function indexDocumentRemove(Client $client, string $providerId, string $documentId): void {
+		$name = $this->configService->getMeilisearchIndex();
+		if (!self::indexExists($client, $name)) {
+			return;
+		}
+		$index = $client->index($name);
+		$docIds = self::getDocumentIdCandidates($providerId, $documentId);
 
-		try {
-			$client->delete($index['index']);
-		} catch (ClientResponseException|ClientResponseException8 $e) {
+		foreach ($docIds as $docId) {
+			try {
+				$this->waitForTaskCompletion($client, $index->deleteDocument($docId));
+			} catch (ApiException) {
+			}
 		}
 	}
+
 
 	/**
-	 * @param IIndexDocument $document
-	 * @param array $arr
+	 * Return only settings whose current values differ from the required mapping.
+	 * Keeping initialization idempotent prevents a full reindex on every test or index run.
+	 *
+	 * @param array<string, mixed> $current
+	 * @return array<string, array<int, string>>
 	 */
-	public function onIndexingDocument(IIndexDocument $document, array &$arr): void {
-		if ($document->getContent() !== ''
-			&& $document->isContentEncoded() === IIndexDocument::ENCODED_BASE64) {
-			$arr['index']['pipeline'] = self::INGEST_PIPELINE_ID;
+	private static function getChangedSettings(array $current): array {
+		$changed = [];
+		foreach (self::REQUIRED_SETTINGS as $name => $required) {
+			$value = $current[$name] ?? null;
+			if (!is_array($value) || array_values($value) !== $required) {
+				$changed[$name] = $required;
+			}
 		}
+
+		return $changed;
 	}
+
+
+	/**
+	 * @param array<string, mixed> $task
+	 * @return array<string, mixed>
+	 * @throws ClientException
+	 */
+	private function waitForTaskCompletion(Client $client, array $task): array {
+		$taskUid = $task['taskUid'] ?? $task['uid'] ?? null;
+		if (!is_scalar($taskUid) || !is_numeric((string)$taskUid)) {
+			throw new ClientException('Meilisearch returned a task without a valid uid');
+		}
+
+		$completed = $client->waitForTask(
+			(int)$taskUid,
+			self::TASK_TIMEOUT_MS,
+			self::TASK_POLL_INTERVAL_MS
+		);
+		if (($completed['status'] ?? null) !== 'succeeded') {
+			$error = $completed['error'] ?? null;
+			$message = is_array($error) ? (string)($error['message'] ?? '') : '';
+			throw new ClientException(
+				'Meilisearch task ' . $taskUid . ' did not succeed'
+				. (($message === '') ? '' : ': ' . $message)
+			);
+		}
+
+		return $completed;
+	}
+
 
 	/**
 	 * @param IIndexDocument $document
@@ -149,12 +317,6 @@ class IndexMappingService {
 	public function generateIndexBody(IIndexDocument $document): array {
 		$access = $document->getAccess();
 
-		// TODO: check if we can just update META or just update CONTENT.
-		//		$index = $document->getIndex();
-		//		$body = [];
-
-		// TODO: isStatus ALL or META (uncomment condition)
-		//		if ($index->isStatus(IIndex::INDEX_META)) {
 		$body = [
 			'owner' => $access->getOwnerId(),
 			'users' => $access->getUsers(),
@@ -171,220 +333,52 @@ class IndexMappingService {
 			'title' => $document->getTitle(),
 			'parts' => $document->getParts(),
 		];
-		//		}
 
-		// TODO: isStatus ALL or CONTENT (uncomment condition)
-		//		if ($index->isStatus(IIndex::INDEX_CONTENT)) {
-		$body['content'] = $document->getContent();
-		//		}
+		$content = $document->getContent();
+		if ($content !== '' && $document->isContentEncoded() === IIndexDocument::ENCODED_BASE64) {
+			$decoded = base64_decode($content, true);
+			if ($decoded === false) {
+				$decoded = base64_decode(strtr($content, '-_', '+/'), true);
+			}
+			if ($decoded !== false && mb_check_encoding($decoded, 'UTF-8')) {
+				$content = $decoded;
+			} elseif ($decoded !== false && str_starts_with($decoded, '%PDF')) {
+				$content = $this->extractTextFromPdf($decoded);
+			} else {
+				$content = '';
+			}
+		}
+		$body['content'] = $content;
+
 		return array_merge($document->getInfoAll(), $body);
 	}
 
 	/**
-	 * @param bool $complete
-	 *
-	 * @return array
-	 * @throws ConfigurationException
+	 * Extract plain text from a PDF binary using pdftotext (poppler-utils).
 	 */
-	public function generateGlobalMap(bool $complete = true): array {
-		$params = [
-			'index' => $this->configService->getElasticIndex()
-		];
-
-		if ($complete === false) {
-			return $params;
+	private function extractTextFromPdf(string $pdfBinary): string {
+		if (!function_exists('exec')) {
+			return '';
 		}
 
-		$params['body'] = [
-			'settings' => [
-				'index.mapping.total_fields.limit' => $this->appConfig->getAppValueInt(ConfigLexicon::FIELDS_LIMIT),
-				'analysis' => [
-					'filter' => [
-						'shingle' => [
-							'type' => 'shingle'
-						]
-					],
-					'char_filter' => [
-						'pre_negs' => [
-							'type' => 'pattern_replace',
-							'pattern' => '(\\w+)\\s+((?i:never|no|nothing|nowhere|noone|none|not|havent|hasnt|hadnt|cant|couldnt|shouldnt|wont|wouldnt|dont|doesnt|didnt|isnt|arent|aint))\\b',
-							'replacement' => '~$1 $2'
-						],
-						'post_negs' => [
-							'type' => 'pattern_replace',
-							'pattern' => '\\b((?i:never|no|nothing|nowhere|noone|none|not|havent|hasnt|hadnt|cant|couldnt|shouldnt|wont|wouldnt|dont|doesnt|didnt|isnt|arent|aint))\\s+(\\w+)',
-							'replacement' => '$1 ~$2'
-						]
-					],
-					'analyzer' => [
-						'analyzer' => [
-							'type' => 'custom',
-							'tokenizer' => $this->appConfig->getAppValueString(ConfigLexicon::ANALYZER_TOKENIZER),
-							'filter' => ['lowercase', 'stop', 'kstem']
-						]
-					]
-				]
-			],
-			'mappings' => [
-				'dynamic' => true,
-				'properties' => [
-					'source' => [
-						'type' => 'keyword'
-					],
-					'title' => [
-						'type' => 'text',
-						'analyzer' => 'keyword',
-						'term_vector' => 'with_positions_offsets',
-					],
-					'provider' => [
-						'type' => 'keyword'
-					],
-					'lastModified' => [
-						'type' => 'integer',
-					],
-					'tags' => [
-						'type' => 'keyword'
-					],
-					'metatags' => [
-						'type' => 'keyword'
-					],
-					'subtags' => [
-						'type' => 'keyword'
-					],
-					'content' => [
-						'type' => 'text',
-						'analyzer' => 'analyzer',
-						'term_vector' => 'with_positions_offsets',
-					],
-					'owner' => [
-						'fields' => [
-							'keyword' => [
-								'type' => 'keyword'
-							]
-						],
-						'type' => 'keyword'
-					],
-					'users' => [
-						'fields' => [
-							'keyword' => [
-								'type' => 'keyword'
-							]
-						],
-						'type' => 'keyword'
-					],
-					'groups' => [
-						'fields' => [
-							'keyword' => [
-								'type' => 'keyword'
-							]
-						],
-						'type' => 'keyword'
-					],
-					'circles' => [
-						'fields' => [
-							'keyword' => [
-								'type' => 'keyword'
-							]
-						],
-						'type' => 'keyword'
-					],
-					'links' => [
-						'type' => 'keyword'
-					],
-					'hash' => [
-						'type' => 'keyword'
-					],
-					self::INGEST_PIPELINE_VERSION_FIELD => [
-						'type' => 'integer'
-					]
-				]
-			]
-		];
-
-		return $params;
-	}
-
-	/**
-	 * @param bool $complete
-	 *
-	 * @return array
-	 */
-	public function generateGlobalIngest(bool $complete = true): array {
-		$params = ['id' => self::INGEST_PIPELINE_ID];
-
-		if ($complete === false) {
-			return $params;
+		$tmpFile = tempnam(sys_get_temp_dir(), 'fts_pdf_');
+		if ($tmpFile === false) {
+			return '';
 		}
 
-		$params['body'] = [
-			'description' => 'attachment',
-			'version' => self::INGEST_PIPELINE_VERSION,
-			'processors' => [
-				[
-					'attachment' => [
-						'remove_binary' => true,
-						'field' => 'content',
-						'indexed_chars' => -1
-					]
-				],
-				[
-					'convert' => [
-						'field' => 'attachment.content',
-						'type' => 'string',
-						'target_field' => 'content',
-						'ignore_failure' => true
-					]
-				], [
-					'remove' => [
-						'field' => 'attachment.content',
-						'ignore_failure' => true
-					]
-				], [
-					'set' => [
-						'field' => self::INGEST_PIPELINE_VERSION_FIELD,
-						'value' => self::INGEST_PIPELINE_VERSION
-					]
-				]
-			]
-		];
-
-		return $params;
-	}
-
-	/**
-	 * Check that the pipeline has the expected structure: one processor per entry,
-	 * starting with the attachment processor.
-	 *
-	 * @param array $pipeline pipeline definition, as returned by Elasticsearch
-	 */
-	public function isIngestPipelineIncompatible(array $pipeline): bool {
-		$processors = $pipeline['processors'] ?? null;
-		if (!is_array($processors) || $processors === []) {
-			return true;
-		}
-
-		foreach ($processors as $processor) {
-			if (!is_array($processor) || count($processor) !== 1) {
-				return true;
+		try {
+			if (file_put_contents($tmpFile, $pdfBinary) === false) {
+				return '';
 			}
+
+			$output = [];
+			$exitCode = 0;
+			exec('pdftotext ' . escapeshellarg($tmpFile) . ' -', $output, $exitCode);
+
+			return $exitCode === 0 ? implode("\n", $output) : '';
+		} finally {
+			@unlink($tmpFile);
 		}
-
-		return (($processors[0]['attachment']['remove_binary'] ?? false) !== true);
 	}
 
-	/**
-	 * @param string $providerId
-	 *
-	 * @return array
-	 * @throws ConfigurationException
-	 */
-	public function generateDeleteQuery(string $providerId): array {
-		$params = [
-			'index' => $this->configService->getElasticIndex()
-		];
-
-		$params['body']['query']['match'] = ['provider' => $providerId];
-
-		return $params;
-	}
 }
